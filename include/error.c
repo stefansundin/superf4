@@ -9,6 +9,36 @@
 
 int showerror = 1;
 
+// Copies text to the clipboard. The memory passed to SetClipboardData becomes
+// owned by the system, so it must only be freed when the call fails.
+int CopyTextToClipboard(const wchar_t *text) {
+  size_t size = (wcslen(text) + 1) * sizeof(wchar_t);
+  HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE, size);
+  if (data == NULL) {
+    return 0;
+  }
+  void *ptr = GlobalLock(data);
+  if (ptr == NULL) {
+    GlobalFree(data);
+    return 0;
+  }
+  memcpy(ptr, text, size);
+  GlobalUnlock(data);
+  if (!OpenClipboard(NULL)) {
+    GlobalFree(data);
+    return 0;
+  }
+  EmptyClipboard();
+  if (SetClipboardData(CF_UNICODETEXT, data) == NULL) {
+    CloseClipboard();
+    GlobalFree(data);
+    return 0;
+  }
+  // Ownership transferred to the clipboard.
+  CloseClipboard();
+  return 1;
+}
+
 
 #if defined(DEBUG) || defined(ERROR_WRITETOFILE)
 
@@ -53,13 +83,20 @@ void _Error(wchar_t *func, wchar_t *info, int errorcode, wchar_t *file, int line
     return;
   }
   // Format message
-  wchar_t msg[1000], *errormsg;
-  int length = FormatMessage(FORMAT_MESSAGE_ALLOCATE_BUFFER|FORMAT_MESSAGE_FROM_SYSTEM, NULL, errorcode, 0, (wchar_t*)&errormsg, 0, NULL);
-  if (length != 0) {
-    errormsg[length-2] = '\0'; // Remove that damn newline at the end of the formatted error message
+  wchar_t msg[1000];
+  wchar_t *errormsg = NULL;
+  DWORD length = FormatMessage(FORMAT_MESSAGE_ALLOCATE_BUFFER|FORMAT_MESSAGE_FROM_SYSTEM|FORMAT_MESSAGE_IGNORE_INSERTS, NULL, errorcode, 0, (wchar_t*)&errormsg, 0, NULL);
+  if (length != 0 && errormsg != NULL) {
+    // Remove trailing newlines at the end of the formatted error message
+    while (length > 0 && (errormsg[length-1] == L'\r' || errormsg[length-1] == L'\n')) {
+      errormsg[--length] = L'\0';
+    }
   }
-  swprintf(msg, ARRAY_SIZE(msg), L"%s failed in file %s, line %d.\nError: %s (%d)\n\n%s", func, file, line, errormsg, errorcode, info);
-  LocalFree(errormsg);
+  wchar_t *error_text = (errormsg != NULL ? errormsg : L"unknown error");
+  swprintf(msg, ARRAY_SIZE(msg), L"%s failed in file %s, line %d.\nError: %s (%d)\n\n%s", func, file, line, error_text, errorcode, info);
+  if (errormsg != NULL) {
+    LocalFree(errormsg);
+  }
   // Display message
   #ifdef ERROR_WRITETOFILE
   FILE *f = OpenLog(L"ab");
@@ -73,14 +110,7 @@ void _Error(wchar_t *func, wchar_t *info, int errorcode, wchar_t *file, int line
   UnhookWindowsHookEx(hhk);
   if (response == IDYES) {
     // Copy message to clipboard
-    int size = (wcslen(msg)+1)*sizeof(msg[0]);
-    wchar_t *data = LocalAlloc(LMEM_FIXED, size);
-    memcpy(data, msg, size);
-    OpenClipboard(NULL);
-    EmptyClipboard();
-    SetClipboardData(CF_UNICODETEXT, data);
-    CloseClipboard();
-    LocalFree(data);
+    CopyTextToClipboard(msg);
   }
   #endif
 }
