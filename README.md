@@ -1,46 +1,40 @@
-# SuperF4 1.4.1 (fork local con correcciones)
+# SuperF4
 
-Fork local de [stefansundin/superf4](https://github.com/stefansundin/superf4) (GPL-3.0).
-Mata la ventana en primer plano con `Ctrl+Alt+F4`, o entra en modo «xkill» con
-`Win+F4` (también con el botón central del icono de bandeja) y haz clic en la ventana.
+Kill programs instantly with `Ctrl+Alt+F4` on Windows. SuperF4 is a small
+Win32 utility that terminates the process owning the foreground window, and
+also provides an "xkill" style mode to click a window and kill it.
 
-## Correcciones sobre v1.4
+## Usage
 
-- **Doble liberación de memoria del portapapeles** al copiar mensajes/URL (`include/error.c`, `include/tray.c`).
-  Ahora se usa `GlobalAlloc`/`GlobalLock` y solo se libera si `SetClipboardData` falla.
-- **`FormatMessage` sin comprobar fallo** en `_Error()`: `errormsg` podía quedar sin inicializar.
-  Se inicializa a `NULL`, se usa un texto de reserva y se recorta el salto de línea con comprobación de longitud.
-- **Desbordamiento de pila en el parser de argumentos** (`argv[10]`): reescrito con control de límites y soporte de comillas.
-- **Denylist fail-open**: si no se puede obtener el nombre del proceso, ya no se mata (fail-closed).
-- **`Kill()`**: se cierran siempre el token y el privilegio `SeDebugPrivilege` en todas las rutas,
-  se comprueba `LookupPrivilegeValue`, y `killing` se libera si el kill falla para poder reintentar.
-- **Trabajo pesado fuera de los hooks de baja prioridad**: `Kill()` se difiere al bucle de mensajes
-  mediante `SWM_KILLTARGET`, evitando exceder `LowLevelHooksTimeout` y que Windows retire el hook.
-- **Modificadores izquierdos y derechos**: `AltGr+F4` y `Ctrl`/`Alt`/`Win` derechos funcionan.
-- **Carrera en `UnhookMouse()`**: el handle se intercambia atómicamente y se pasa al hilo de retardo,
-  que ya no puede desenganchar un hook nuevo. `WM_DESTROY` ya no lanza dos desenganches.
-- **Rutas INI**: `BuildIniPath()` con `swprintf` acotado y buffer ampliado (`MAX_PATH+32`).
-- **Registro**: `CheckAutostart()` comprueba `RegOpenKeyEx`/`RegQueryValueEx` y termina la cadena;
-  `SetAutostart()` cierra la clave en las rutas de error.
-- **Ventana**: se comprueban `RegisterClassEx`, `CreateWindowEx` y las reservas de memoria.
-- **Manifiesto**: DPI awareness (`PerMonitorV2`) y GUIDs `supportedOS`; el manifiesto y la
-  versión se declaran con IDs numéricos (`24` y `1`) para que Windows los cargue también
-  al compilar con `llvm-windres`. Esto corrige además el modo xkill en pantallas con escalado DPI.
-- **Instalador**: `CloseApp` deja de esperar indefinidamente (máximo ~5 s).
-- **Versión**: 1.4.1.
+- `Ctrl+Alt+F4` kills the foreground window's process.
+- `Win+F4` (or middle-clicking the tray icon) enters xkill mode: the next
+  left click kills the window under the cursor; right click or `Esc` cancels.
+- Left-click or double-click the tray icon toggles SuperF4 on/off.
+- Right-click the tray icon to open the options menu (elevate, autostart,
+  TimerCheck, open ini, website, exit).
 
-## Compilación
+## Configuration
 
-Con mingw-w64 (GCC o llvm-mingw) y NSIS:
+`SuperF4.ini` lives next to `SuperF4.exe`.
+
+- `[General] TimerCheck`: when enabled, also checks `Ctrl+Alt+F4` with a
+  timer, for applications that block low-level keyboard hooks.
+- `[General] ProcessDenylist`: comma-separated, case-insensitive list of
+  process image names that must never be killed (defaults to `explorer.exe`).
+- `[Advanced] AlwaysElevate`: set to `1` to always request elevation.
+
+## Building
+
+Requires a mingw-w64 toolchain (`i686-w64-mingw32-*` and
+`x86_64-w64-mingw32-*`) and NSIS:
 
 ```bash
 bash build.sh release
-# genera bin/32, bin/64 y bin/SuperF4-1.4.1.exe
 ```
 
-Instalación silenciosa: `bin/SuperF4-1.4.1.exe /S`
+This produces `bin/32/SuperF4.exe`, `bin/64/SuperF4.exe` and the installer
+`bin/SuperF4-1.4.1.exe`. For a silent install run the installer with `/S`.
 
-## Notas
+## License
 
-- No publicado en GitHub; solo copia local en `C:\Proyectos\superf4`.
-- El remoto `origin` se renombró a `upstream`.
+GPL-3.0. See `LICENSE`.
