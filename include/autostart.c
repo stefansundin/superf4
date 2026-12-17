@@ -12,9 +12,15 @@ int CheckAutostart() {
   // Read registry
   HKEY key;
   wchar_t value[MAX_PATH+20] = L"";
-  DWORD len = sizeof(value);
-  RegOpenKeyEx(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_QUERY_VALUE, &key);
-  RegQueryValueEx(key, APP_NAME, NULL, NULL, (LPBYTE)value, &len);
+  DWORD len = (ARRAY_SIZE(value) - 1) * sizeof(value[0]);
+  if (RegOpenKeyEx(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
+    return 0;
+  }
+  if (RegQueryValueEx(key, APP_NAME, NULL, NULL, (LPBYTE)value, &len) != ERROR_SUCCESS) {
+    RegCloseKey(key);
+    return 0;
+  }
+  value[ARRAY_SIZE(value)-1] = L'\0';
   RegCloseKey(key);
   // Compare
   wchar_t path[MAX_PATH], compare[MAX_PATH+20];
@@ -47,6 +53,7 @@ void SetAutostart(int on, int elevate) {
     error = RegSetValueEx(key, APP_NAME, 0, REG_SZ, (LPBYTE)value, (wcslen(value)+1)*sizeof(value[0]));
     if (error != ERROR_SUCCESS) {
       Error(L"RegSetValueEx('"APP_NAME"')", L"SetAutostart()", error);
+      RegCloseKey(key);
       return;
     }
   }
@@ -54,7 +61,8 @@ void SetAutostart(int on, int elevate) {
     // Remove
     error = RegDeleteValue(key, APP_NAME);
     if (error != ERROR_SUCCESS) {
-    Error(L"RegDeleteValue('"APP_NAME"')", L"SetAutostart()", error);
+      Error(L"RegDeleteValue('"APP_NAME"')", L"SetAutostart()", error);
+      RegCloseKey(key);
       return;
     }
   }

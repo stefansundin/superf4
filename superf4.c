@@ -14,13 +14,14 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <windows.h>
 #include <shlwapi.h>
 #include <psapi.h>
 
 // App
 #define APP_NAME            L"SuperF4"
-#define APP_VERSION         "1.4"
+#define APP_VERSION         "1.4.1"
 #define APP_URL             L"https://stefansundin.github.io/superf4/"
 
 // Messages
@@ -38,6 +39,7 @@
 #define SWM_XKILL                 WM_APP+11
 #define SWM_EXIT                  WM_APP+12
 #define CHECKTIMER                WM_APP+13
+#define SWM_KILLTARGET            WM_APP+14
 
 
 // Boring stuff
@@ -48,7 +50,8 @@ HINSTANCE g_hinst = NULL;
 HWND g_hwnd = NULL;
 UINT WM_TASKBARCREATED = 0;
 UINT WM_UPDATESETTINGS = 0;
-wchar_t inipath[MAX_PATH];
+wchar_t inipath[MAX_PATH+32];
+int BuildIniPath(wchar_t *out, size_t out_count);
 int HookKeyboard();
 int HookMouse();
 int UnhookMouse();
@@ -79,25 +82,61 @@ struct denylist ProcessDenylist = {NULL, NULL, 0};
 #include "include/autostart.c"
 #include "include/tray.c"
 
+// Build the path to SuperF4.ini next to the executable
+int BuildIniPath(wchar_t *out, size_t out_count) {
+  wchar_t path[MAX_PATH];
+  DWORD len = GetModuleFileName(NULL, path, ARRAY_SIZE(path));
+  if (len == 0 || len >= ARRAY_SIZE(path)) {
+    return 0;
+  }
+  PathRemoveFileSpec(path);
+  int written = swprintf(out, out_count, L"%s\\"APP_NAME".ini", path);
+  return written >= 0 && (size_t)written < out_count;
+}
+
 // Entry point
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrevInstance, LPSTR szCmdLine, int iCmdShow) {
   { // Keep the stack clean after initialization
     g_hinst = hInst;
 
     // Get ini path
-    GetModuleFileName(NULL, inipath, ARRAY_SIZE(inipath));
-    PathRemoveFileSpec(inipath);
-    wcscat(inipath, L"\\"APP_NAME".ini");
+    if (!BuildIniPath(inipath, ARRAY_SIZE(inipath))) {
+      Error(L"BuildIniPath()", L"Could not determine the ini file path.", GetLastError());
+      return 1;
+    }
     wchar_t txt[1000];
 
-    // Convert szCmdLine to argv and argc (max 10 arguments)
+    // Convert szCmdLine to argv and argc (max 10 arguments), honoring double quotes
     char *argv[10];
-    int argc = 1;
-    argv[0] = szCmdLine;
-    while ((argv[argc]=strchr(argv[argc-1],' ')) != NULL) {
-      *argv[argc] = '\0';
-      if (argc == ARRAY_SIZE(argv)) break;
-      argv[argc++]++;
+    int argc = 0;
+    char *p = szCmdLine;
+    while (argc < (int)ARRAY_SIZE(argv)) {
+      while (*p == ' ' || *p == '\t') {
+        p++;
+      }
+      if (*p == '\0') {
+        break;
+      }
+      if (*p == '"') {
+        argv[argc++] = ++p;
+        char *end = strchr(p, '"');
+        if (end != NULL) {
+          *end = '\0';
+          p = end + 1;
+        }
+        else {
+          p += strlen(p);
+        }
+      }
+      else {
+        argv[argc++] = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t') {
+          p++;
+        }
+        if (*p != '\0') {
+          *p++ = '\0';
+        }
+      }
     }
 
     // Check arguments
@@ -148,6 +187,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrevInstance, LPSTR szCmdLine, in
     GetPrivateProfileString(L"General", L"ProcessDenylist", L"", txt, ARRAY_SIZE(txt), inipath);
     int denylist_alloc = 0;
     ProcessDenylist.data = malloc((wcslen(txt)+1)*sizeof(wchar_t));
+    if (ProcessDenylist.data == NULL) {
+      Error(L"malloc()", L"Could not allocate the process denylist.", GetLastError());
+      return 1;
+    }
     wcscpy(ProcessDenylist.data, txt);
     wchar_t *pos = ProcessDenylist.data;
     while (pos != NULL) {
@@ -162,8 +205,13 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrevInstance, LPSTR szCmdLine, in
       if (name != NULL && name[0] != '\0') {
         // Make sure we have enough space
         if (ProcessDenylist.length == denylist_alloc) {
-          denylist_alloc += 15;
-          ProcessDenylist.items = realloc(ProcessDenylist.items, denylist_alloc*sizeof(struct wchar**));
+          int new_alloc = denylist_alloc + 15;
+          wchar_t **new_items = realloc(ProcessDenylist.items, new_alloc*sizeof(wchar_t*));
+          if (new_items == NULL) {
+            break;
+          }
+          ProcessDenylist.items = new_items;
+          denylist_alloc = new_alloc;
         }
         // Store item
         ProcessDenylist.items[ProcessDenylist.length] = name;
@@ -174,8 +222,15 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrevInstance, LPSTR szCmdLine, in
     // Create window
     WNDCLASSEX wnd = { sizeof(WNDCLASSEX), 0, WindowProc, 0, 0, hInst, NULL, NULL, (HBRUSH)(COLOR_WINDOW+1), NULL, APP_NAME, NULL };
     wnd.hCursor = LoadImage(hInst, L"kill", IMAGE_CURSOR, 0, 0, LR_DEFAULTCOLOR);
-    RegisterClassEx(&wnd);
+    if (!RegisterClassEx(&wnd)) {
+      Error(L"RegisterClassEx()", L"Could not register the window class.", GetLastError());
+      return 1;
+    }
     g_hwnd = CreateWindowEx(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED, wnd.lpszClassName, NULL, WS_POPUP, 0, 0, 0, 0, NULL, NULL, hInst, NULL);
+    if (g_hwnd == NULL) {
+      Error(L"CreateWindowEx()", L"Could not create the window.", GetLastError());
+      return 1;
+    }
     SetLayeredWindowAttributes(g_hwnd, 0, 1, LWA_ALPHA); // Almost transparent
 
     // Tray icon
@@ -208,25 +263,35 @@ void Kill(HWND hwnd) {
   }
 
   // Get process id of hwnd
-  DWORD pid;
+  DWORD pid = 0;
   GetWindowThreadProcessId(hwnd, &pid);
+  if (pid == 0) {
+    return;
+  }
 
   // Check if the program is denylisted
   HANDLE process = OpenProcess(vista?PROCESS_QUERY_LIMITED_INFORMATION:PROCESS_QUERY_INFORMATION, FALSE, pid);
+  if (process == NULL) {
+    // Could not open the process to verify the denylist: fail closed, never kill.
+    #ifdef DEBUG
+    Error(L"OpenProcess()", L"Kill()", GetLastError());
+    #endif
+    return;
+  }
   wchar_t name[256];
   DWORD ret = GetProcessImageFileName(process, name, ARRAY_SIZE(name));
   CloseHandle(process);
   if (ret == 0) {
+    // Could not read the image name: fail closed so the denylist cannot be bypassed.
     #ifdef DEBUG
     Error(L"GetProcessImageFileName()", L"Kill()", GetLastError());
     #endif
+    return;
   }
-  else {
-    PathStripPath(name);
-    for (int i=0; i < ProcessDenylist.length; i++) {
-      if (!wcsicmp(name,ProcessDenylist.items[i])) {
-        return;
-      }
+  PathStripPath(name);
+  for (int i=0; i < ProcessDenylist.length; i++) {
+    if (!wcsicmp(name,ProcessDenylist.items[i])) {
+      return;
     }
   }
 
@@ -234,59 +299,71 @@ void Kill(HWND hwnd) {
   killing = 1;
 
   int SeDebugPrivilege = 0;
-  // Get process token
-  HANDLE hToken;
+  HANDLE hToken = NULL;
   TOKEN_PRIVILEGES tkp;
   if (OpenProcessToken(GetCurrentProcess(),TOKEN_ADJUST_PRIVILEGES|TOKEN_QUERY,&hToken) == 0) {
     // Could not elevate privileges, so we try without elevated privileges.
+    hToken = NULL;
     #ifdef DEBUG
     Error(L"OpenProcessToken()", L"Kill()", GetLastError());
     #endif
   }
   else {
     // Get LUID for SeDebugPrivilege
-    LookupPrivilegeValue(NULL, SE_DEBUG_NAME, &tkp.Privileges[0].Luid);
-    tkp.PrivilegeCount = 1;
-    tkp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-
-    // Enable SeDebugPrivilege
-    if (AdjustTokenPrivileges(hToken,FALSE,&tkp,0,NULL,0) == 0 || GetLastError() != ERROR_SUCCESS) {
-      CloseHandle(hToken);
+    if (!LookupPrivilegeValue(NULL, SE_DEBUG_NAME, &tkp.Privileges[0].Luid)) {
       #ifdef DEBUG
-      Error(L"AdjustTokenPrivileges()", L"Kill()", GetLastError());
+      Error(L"LookupPrivilegeValue()", L"Kill()", GetLastError());
       #endif
     }
     else {
-      // Got it
-      SeDebugPrivilege = 1;
+      tkp.PrivilegeCount = 1;
+      tkp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+
+      // Enable SeDebugPrivilege
+      if (AdjustTokenPrivileges(hToken,FALSE,&tkp,0,NULL,0) == 0 || GetLastError() != ERROR_SUCCESS) {
+        #ifdef DEBUG
+        Error(L"AdjustTokenPrivileges()", L"Kill()", GetLastError());
+        #endif
+      }
+      else {
+        // Got it
+        SeDebugPrivilege = 1;
+      }
     }
   }
 
-  // Open the process
+  // Open the process and terminate it
+  int killed = 0;
   process = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
   if (process == NULL) {
     #ifdef DEBUG
     Error(L"OpenProcess()", L"Kill()", GetLastError());
     #endif
-    return;
+  }
+  else {
+    if (TerminateProcess(process,1) == 0) {
+      #ifdef DEBUG
+      Error(L"TerminateProcess()", L"Kill()", GetLastError());
+      #endif
+    }
+    else {
+      killed = 1;
+    }
+    CloseHandle(process);
   }
 
-  // Terminate process
-  if (TerminateProcess(process,1) == 0) {
-    #ifdef DEBUG
-    Error(L"TerminateProcess()", L"Kill()", GetLastError());
-    #endif
-    return;
-  }
-
-  // Close handle
-  CloseHandle(process);
-
-  // Disable SeDebugPrivilege
-  if (SeDebugPrivilege) {
-    tkp.Privileges[0].Attributes = 0;
-    AdjustTokenPrivileges(hToken, FALSE, &tkp, 0, NULL, 0);
+  // Disable SeDebugPrivilege and always close the token
+  if (hToken != NULL) {
+    if (SeDebugPrivilege) {
+      tkp.Privileges[0].Attributes = 0;
+      AdjustTokenPrivileges(hToken, FALSE, &tkp, 0, NULL, 0);
+    }
     CloseHandle(hToken);
+  }
+
+  // Allow a retry if the kill failed; otherwise wait for the F4 keyup
+  if (!killed) {
+    killing = 0;
   }
 }
 
@@ -295,50 +372,50 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     int vkey = ((PKBDLLHOOKSTRUCT)lParam)->vkCode;
 
     if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
-      // Check for Ctrl+Alt+F4
-      if (vkey == VK_LCONTROL) {
+      // Check for Ctrl+Alt+F4 (both left and right modifiers, so AltGr+F4 works too)
+      if (vkey == VK_LCONTROL || vkey == VK_RCONTROL) {
         ctrl = 1;
       }
-      else if (vkey == VK_LMENU) {
+      else if (vkey == VK_LMENU || vkey == VK_RMENU) {
         alt = 1;
       }
       else if (ctrl && alt && vkey == VK_F4) {
         // Double check that Ctrl and Alt are being pressed.
         // This prevents a faulty kill if we didn't received the keyup for these keys.
-        if (!(GetAsyncKeyState(VK_LCONTROL)&0x8000)) {
+        if (!((GetAsyncKeyState(VK_LCONTROL)|GetAsyncKeyState(VK_RCONTROL))&0x8000)) {
           ctrl = 0;
           return CallNextHookEx(NULL, nCode, wParam, lParam);
         }
-        else if (!(GetAsyncKeyState(VK_LMENU)&0x8000)) {
+        else if (!((GetAsyncKeyState(VK_LMENU)|GetAsyncKeyState(VK_RMENU))&0x8000)) {
           alt = 0;
           return CallNextHookEx(NULL, nCode, wParam, lParam);
         }
 
         // Get hwnd of foreground window
         HWND hwnd = GetForegroundWindow();
-        if (hwnd == NULL) {
-          return CallNextHookEx(NULL, nCode, wParam, lParam);
+        if (hwnd != NULL) {
+          // Defer the kill to the message loop: doing heavy work inside a
+          // low-level hook callback can exceed LowLevelHooksTimeout, and
+          // Windows may silently remove the hook.
+          PostMessage(g_hwnd, SWM_KILLTARGET, 0, (LPARAM)hwnd);
         }
-
-        // Kill it!
-        Kill(hwnd);
 
         // Prevent this keypress from being propagated
         return 1;
       }
       // Check for Win+F4
-      else if (vkey == VK_LWIN) {
+      else if (vkey == VK_LWIN || vkey == VK_RWIN) {
         win = 1;
       }
       // Note: Ctrl+Win+F4 is a shortcut to close virtual desktops
       else if (!ctrl && win && vkey == VK_F4) {
         // Double check that the windows button is being pressed
-        if (!(GetAsyncKeyState(VK_LWIN)&0x8000)) {
+        if (!((GetAsyncKeyState(VK_LWIN)|GetAsyncKeyState(VK_RWIN))&0x8000)) {
           win = 0;
           return CallNextHookEx(NULL, nCode, wParam, lParam);
         }
         // Double check that the ctrl button is not being pressed
-        if (GetAsyncKeyState(VK_LCONTROL)&0x8000) {
+        if ((GetAsyncKeyState(VK_LCONTROL)|GetAsyncKeyState(VK_RCONTROL))&0x8000) {
           ctrl = 1;
           return CallNextHookEx(NULL, nCode, wParam, lParam);
         }
@@ -356,14 +433,16 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
       }
     }
     else if (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) {
-      killing = 0;
-      if (vkey == VK_LCONTROL) {
+      if (vkey == VK_F4) {
+        killing = 0;
+      }
+      if (vkey == VK_LCONTROL || vkey == VK_RCONTROL) {
         ctrl = 0;
       }
-      else if (vkey == VK_LMENU) {
+      else if (vkey == VK_LMENU || vkey == VK_RMENU) {
         alt = 0;
       }
-      else if (vkey == VK_LWIN) {
+      else if (vkey == VK_LWIN || vkey == VK_RWIN) {
         win = 0;
       }
     }
@@ -390,8 +469,10 @@ LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
       }
       hwnd = GetAncestor(hwnd, GA_ROOT);
 
-      // Kill it!
-      Kill(hwnd);
+      // Defer the kill to the message loop (see LowLevelKeyboardProc)
+      if (hwnd != NULL) {
+        PostMessage(g_hwnd, SWM_KILLTARGET, 0, (LPARAM)hwnd);
+      }
 
       // Unhook mouse
       UnhookMouse();
@@ -444,12 +525,14 @@ int HookMouse() {
   return 0;
 }
 
-DWORD WINAPI DelayedUnhookMouse() {
+DWORD WINAPI DelayedUnhookMouse(LPVOID param) {
+  HHOOK hook = (HHOOK)param;
+
   // Sleep so mouse events have time to be canceled
   Sleep(100);
 
   // Unhook the mouse hook
-  if (UnhookWindowsHookEx(mousehook) == 0) {
+  if (UnhookWindowsHookEx(hook) == 0) {
     #ifdef DEBUG
     Error(L"UnhookWindowsHookEx(mousehook)", L"UnhookMouse()", GetLastError());
     #endif
@@ -457,12 +540,14 @@ DWORD WINAPI DelayedUnhookMouse() {
   }
 
   // Success
-  mousehook = NULL;
   return 0;
 }
 
 int UnhookMouse() {
-  if (!mousehook) {
+  // Take ownership of the current hook handle atomically so a delayed unhook
+  // can never remove a newer hook.
+  HHOOK hook = (HHOOK)InterlockedExchangePointer((PVOID volatile *)&mousehook, NULL);
+  if (!hook) {
     // Mouse not hooked
     return 1;
   }
@@ -471,7 +556,11 @@ int UnhookMouse() {
   DisableMouse();
 
   // Unhook
-  HANDLE thread = CreateThread(NULL, 0, DelayedUnhookMouse, NULL, 0, NULL);
+  HANDLE thread = CreateThread(NULL, 0, DelayedUnhookMouse, hook, 0, NULL);
+  if (thread == NULL) {
+    UnhookWindowsHookEx(hook);
+    return 1;
+  }
   CloseHandle(thread);
 
   // Success
@@ -560,6 +649,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       ShowContextMenu(hwnd);
     }
   }
+  else if (msg == SWM_KILLTARGET) {
+    // Deferred kill requested from a low-level hook
+    Kill((HWND)lParam);
+  }
   else if (msg == WM_UPDATESETTINGS) {
     wchar_t txt[10];
     // TimerCheck
@@ -607,11 +700,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       SendMessage(g_hwnd, WM_UPDATESETTINGS, 0, 0);
     }
     else if (wmId == SWM_SETTINGS) {
-      wchar_t path[MAX_PATH];
-      GetModuleFileName(NULL, path, sizeof(path)/sizeof(wchar_t));
-      PathRemoveFileSpec(path);
-      wcscat(path, L"\\"APP_NAME".ini");
-      ShellExecute(NULL, L"open", path, NULL, NULL, SW_SHOWNORMAL);
+      wchar_t path[MAX_PATH+32];
+      if (BuildIniPath(path, ARRAY_SIZE(path))) {
+        ShellExecute(NULL, L"open", path, NULL, NULL, SW_SHOWNORMAL);
+      }
     }
     else if (wmId == SWM_WEBSITE) {
       OpenUrl(APP_URL);

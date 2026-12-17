@@ -9,7 +9,7 @@
 
 
 !define APP_NAME      "SuperF4"
-!define APP_VERSION   "1.4"
+!define APP_VERSION   "1.4.1"
 !define APP_URL       "https://stefansundin.github.io/superf4/"
 
 
@@ -76,8 +76,11 @@ Function ${un}CloseApp
   IntCmp $0 0 done
     DetailPrint "Attempting to closing running ${APP_NAME}..."
     SendMessage $0 ${WM_CLOSE} 0 0 /TIMEOUT=500
+    StrCpy $1 0
     waitloop:
       Sleep 10
+      IntOp $1 $1 + 1
+      IntCmp $1 500 closed ; give up after ~5 seconds
       FindWindow $0 "${APP_NAME}" ""
       IntCmp $0 0 closed waitloop waitloop
   closed:

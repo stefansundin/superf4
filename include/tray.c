@@ -102,14 +102,7 @@ void ShowContextMenu(HWND hwnd) {
 int OpenUrl(wchar_t *url) {
   int ret = (INT_PTR) ShellExecute(NULL, L"open", url, NULL, NULL, SW_SHOWDEFAULT);
   if (ret <= 32 && MessageBox(NULL,L"Failed to open browser. Copy url to clipboard?",APP_NAME,MB_ICONWARNING|MB_YESNO) == IDYES) {
-    int size = (wcslen(url)+1)*sizeof(url[0]);
-    wchar_t *data = LocalAlloc(LMEM_FIXED, size);
-    memcpy(data, url, size);
-    OpenClipboard(NULL);
-    EmptyClipboard();
-    SetClipboardData(CF_UNICODETEXT, data);
-    CloseClipboard();
-    LocalFree(data);
+    CopyTextToClipboard(url);
   }
   return ret;
 }
